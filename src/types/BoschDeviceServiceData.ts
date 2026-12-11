@@ -12,6 +12,15 @@ export type BoschDeviceServiceData<T extends BoschState = BoschState> = {
     path: string;
 };
 
+export function isBoschDeviceServiceData(deviceServiceData: any)
+  : deviceServiceData is BoschDeviceServiceData {
+  if (deviceServiceData?.['@type'] === 'DeviceServiceData') {
+    return true;
+  }
+
+  return false;
+}
+
 export function isRoomClimateControlService(deviceServiceData: BoschDeviceServiceData)
   : deviceServiceData is BoschDeviceServiceData<BoschClimateControlState> {
   if (deviceServiceData.id === BoschServiceId.RoomClimateControl) {

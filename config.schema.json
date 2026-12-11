@@ -32,6 +32,24 @@
                 "default": 15,
                 "required": false
             },
+            "startupRetries": {
+                "title": "Startup retries",
+                "description": "How often to retry the startup if the Bosch Smart Home Controller is not reachable, e.g. while it installs an update (0 = no retries).",
+                "type": "integer",
+                "default": 5,
+                "minimum": 0,
+                "maximum": 1000,
+                "required": false
+            },
+            "startupRetryInterval": {
+                "title": "Startup retry interval",
+                "description": "Minutes to wait between startup retries.",
+                "type": "integer",
+                "default": 5,
+                "minimum": 1,
+                "maximum": 1440,
+                "required": false
+            },
             "clientName": {
                 "title": "Client name (leave empty to use plugin name)",
                 "description": "The name for the homebridge client that is shown in the Bosch Smart Home app ('OSS ' prefix is added automatically)",
@@ -61,6 +79,20 @@
                 "description": "Do not log the fine log level from the api client",
                 "type": "boolean",
                 "required": false
+            },
+            "enableUserDefinedStates": {
+                "title": "Enable user-defined states",
+                "description": "Exposes the user-defined states from the Bosch App as switches in Homekit",
+                "type": "boolean",
+                "required": false,
+                "default": false
+            },
+            "disableClimateControls": {
+                "title": "Disable climate controls",
+                "description": "If you use first-gen climate controls, and you want to rely on the default implementation by Bosch, and use this plugin solely for exposing the user-defined states.",
+                "type": "boolean",
+                "required": false,
+                "default": false
             }
         }
     },

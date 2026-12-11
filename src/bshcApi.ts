@@ -1,5 +1,5 @@
-import { lastValueFrom, concatMap, switchMap, from, filter, map, toArray } from 'rxjs';
-import { BoschSmartHomeBridge, BshbResponse } from 'bosch-smart-home-bridge';
+import {lastValueFrom, concatMap, switchMap, from, filter, map, toArray} from 'rxjs';
+import {BoschSmartHomeBridge, BshbResponse} from 'bosch-smart-home-bridge';
 import {
   BoschClimateControlState,
   BoschDevice,
@@ -7,6 +7,7 @@ import {
   BoschOperationMode,
   BoschRoom,
   BoschRoomControlMode,
+  BoschUserDefinedState,
   BoschServiceId,
 } from './types';
 
@@ -25,6 +26,15 @@ export class BshcApi {
   pair(clientName: string, clientId: string, systemPassword: string) {
     return lastValueFrom(
       this.bshb.pairIfNeeded(clientName, clientId, systemPassword),
+    );
+  }
+
+  /**
+   * Makes an authenticated call to verify that the BSHC is reachable and the client is paired.
+   */
+  checkConnection() {
+    return lastValueFrom(
+      this.bshb.getBshcClient().getRooms(),
     );
   }
 
@@ -56,7 +66,7 @@ export class BshcApi {
     );
   }
 
-  getDevices() {
+  getRoomClimateDevices() {
     return lastValueFrom(
       this.bshb
         .getBshcClient()
@@ -69,11 +79,40 @@ export class BshcApi {
             const deviceServiceIds = Object.values(device.deviceServiceIds);
 
             return deviceServiceIds?.includes(BoschServiceId.RoomClimateControl)
-            && deviceServiceIds?.includes(BoschServiceId.TemperatureLevel);
+              && deviceServiceIds?.includes(BoschServiceId.TemperatureLevel);
           }),
           toArray(),
         ),
     );
+  }
+
+  getUserDefinedStates() {
+    return lastValueFrom(this.bshb
+      .getBshcClient()
+      .getUserDefinedStates()
+      .pipe(
+        concatMap((response: BshbResponse<BoschUserDefinedState[]>) => {
+          const devices = response.parsedResponse;
+          return from(devices);
+        }),
+        toArray(),
+      ));
+  }
+
+  getUserDefinedState(deviceId: string) {
+    return lastValueFrom(
+      this.bshb
+        .getBshcClient()
+        .getUserDefinedStates(deviceId)
+        // had to cast it, as the client (in the current version) claims to return a list,
+        // but in fact it is a single item (which makes sense when querying for a device id)
+        .pipe(map((response: BshbResponse<any>) => response.parsedResponse as BoschUserDefinedState)));
+  }
+
+  async setUserDefinedState(deviceId: string, targetState: boolean) {
+    return lastValueFrom(
+      this.bshb.getBshcClient()
+        .setUserDefinedState(deviceId, targetState));
   }
 
   getServiceData(deviceId: string) {
@@ -138,50 +177,21 @@ export class BshcApi {
   }
 
   setHeatingAuto(deviceId: string) {
-    const serviceId = BoschServiceId.RoomClimateControl;
-    const deviceServicePath = this.getServicePath(deviceId, serviceId);
-
-    const roomControlModeState = {
-      '@type': 'climateControlState',
-      roomControlMode: BoschRoomControlMode.HEATING,
-    };
-
-    const operationModeState = {
-      '@type': 'climateControlState',
-      operationMode: BoschOperationMode.AUTOMATIC,
-    };
-
-    return lastValueFrom(
-      this.bshb
-        .getBshcClient()
-        .putState(
-          deviceServicePath,
-          roomControlModeState,
-        ),
-    ).then(() => {
-      return lastValueFrom(
-        this.bshb
-          .getBshcClient()
-          .putState(
-            deviceServicePath,
-            operationModeState,
-          ),
-      );
-    });
+    return this.setHeating(deviceId, BoschOperationMode.AUTOMATIC);
   }
 
   setHeatingManual(deviceId: string) {
-    const serviceId = BoschServiceId.RoomClimateControl;
-    const deviceServicePath = this.getServicePath(deviceId, serviceId);
+    return this.setHeating(deviceId, BoschOperationMode.MANUAL);
+  }
 
-    const roomControlModeState = {
+  private setHeating(deviceId: string, operationMode: BoschOperationMode) {
+    const deviceServicePath = this.getServicePath(deviceId, BoschServiceId.RoomClimateControl);
+
+    // a single request, the BSHC accepts both properties at once (verified against a real controller)
+    const state = {
       '@type': 'climateControlState',
       roomControlMode: BoschRoomControlMode.HEATING,
-    };
-
-    const operationModeState = {
-      '@type': 'climateControlState',
-      operationMode: BoschOperationMode.MANUAL,
+      operationMode,
     };
 
     return lastValueFrom(
@@ -189,17 +199,8 @@ export class BshcApi {
         .getBshcClient()
         .putState(
           deviceServicePath,
-          roomControlModeState,
+          state,
         ),
-    ).then(() => {
-      return lastValueFrom(
-        this.bshb
-          .getBshcClient()
-          .putState(
-            deviceServicePath,
-            operationModeState,
-          ),
-      );
-    });
+    );
   }
 }

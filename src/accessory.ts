@@ -1,10 +1,9 @@
 import { Service, PlatformAccessory, Characteristic, CharacteristicValue, Logger, HAPStatus } from 'homebridge';
-import { BshbError, BshbErrorType } from 'bosch-smart-home-bridge';
 
 import * as packageJson from './package.json';
 import { BoschRoomClimateControlPlatform } from './platform';
 import { BoschClimateControlState } from './types/BoschClimateControlState';
-import { pretty } from './utils';
+import { errorMessage, pretty } from './utils';
 
 import {
   AccessoryContext,
@@ -40,7 +39,8 @@ type AccessoryTargetHeatingCoolingState =
   typeof Characteristic.CurrentHeatingCoolingState.OFF;
 
 export class BoschRoomClimateControlAccessory {
-  private timeoutId!: NodeJS.Timeout;
+  private timeoutId?: NodeJS.Timeout;
+  private disposed = false;
 
   private state: AccessoryState = {
     available: true,
@@ -69,11 +69,16 @@ export class BoschRoomClimateControlAccessory {
       .setCharacteristic(this.platform.Characteristic.SerialNumber, platformAccessory.context.device.serial)
       .setCharacteristic(this.platform.Characteristic.FirmwareRevision, packageJson.version);
 
+    // register synchronously, so that props are set before any value is written,
+    // and no HomeKit request arrives before the handlers exist
     this.registerHandlers();
+
+    void this.initialize();
   }
 
   public dispose(): void {
     this.log.info('Disposing accessory...');
+    this.disposed = true;
     this.stopPeriodicStateSync();
   }
 
@@ -109,18 +114,33 @@ export class BoschRoomClimateControlAccessory {
       this.updateLocalState(deviceServiceData);
       this.updateCharacteristics(this.getLocalState());
     } catch(e) {
+      this.log.warn(`Could not handle event: ${errorMessage(e)}`);
       this.setUnavailable();
     }
   }
 
-  private async registerHandlers(): Promise<void> {
+  /**
+   * Never rejects.
+   */
+  private async initialize(): Promise<void> {
     this.log.info('Initializing accessory...');
 
-    await this.syncAccessory();
+    try {
+      await this.syncAccessory();
+    } catch (e) {
+      this.log.warn(`Could not initialize state: ${errorMessage(e)}`);
+      this.setUnavailable();
+    }
+
+    if (this.disposed) {
+      return;
+    }
 
     this.log.info('Starting periodic state updates...');
     this.startPeriodicStateSync();
+  }
 
+  private registerHandlers(): void {
     this.log.info('Registering characteristic handlers...');
 
     this.service.getCharacteristic(this.platform.Characteristic.CurrentHeatingCoolingState)
@@ -171,7 +191,7 @@ export class BoschRoomClimateControlAccessory {
   private async syncAccessory(): Promise<void> {
     this.log.info('Updating state...');
 
-    return this.platform.queue.add(async () => {
+    return this.platform.enqueue(async () => {
       const deviceId = this.getDeviceId();
 
       try {
@@ -180,7 +200,7 @@ export class BoschRoomClimateControlAccessory {
             this.updateLocalState(data);
           });
       } catch(e) {
-        this.log.warn('Could not fetch device state');
+        this.log.warn(`Could not fetch device state: ${errorMessage(e)}`);
         this.setUnavailable();
         return;
       }
@@ -196,6 +216,10 @@ export class BoschRoomClimateControlAccessory {
   }
 
   private startPeriodicStateSync(): void {
+    if (this.disposed) {
+      return;
+    }
+
     const minutes = this.platform.config.stateSyncFrequency ??
       this.platform.config.stateUpdateFrequency ??
       this.platform.config.stateUpdates;
@@ -211,7 +235,9 @@ export class BoschRoomClimateControlAccessory {
       try {
         await this.syncAccessory();
       } catch(e) {
-        this.log.warn(`Could not update state during periodic update, retrying during next cycle in ${minutes} minutes`, e);
+        this.log.warn(
+          `Could not update state during periodic update, retrying during next cycle in ${minutes} minutes: ${errorMessage(e)}`,
+        );
       }
 
       this.startPeriodicStateSync();
@@ -225,6 +251,7 @@ export class BoschRoomClimateControlAccessory {
 
     this.log.info('Stopping periodic state updates...');
     clearTimeout(this.timeoutId);
+    this.timeoutId = undefined;
   }
 
   private updateLocalState(deviceServiceData: BoschDeviceServiceData): void {
@@ -298,9 +325,9 @@ export class BoschRoomClimateControlAccessory {
   }
 
   private async handleTargetHeatingCoolingStateSet(value: CharacteristicValue): Promise<void> {
-    await this.platform.queue.add(async () => {
-      this.throwErrorIfUnavailable();
+    this.throwErrorIfUnavailable();
 
+    await this.platform.enqueue(async () => {
       this.log.debug('Setting target heating cooling state...', value);
 
       const deviceId = this.getDeviceId();
@@ -318,7 +345,7 @@ export class BoschRoomClimateControlAccessory {
             return;
         }
       } catch(e) {
-        this.throwHapStatusError(e as BshbError);
+        throw this.platform.toHapStatusError(e, this.log);
       }
 
       this.log.warn(`Unsupported target heating cooling state ${value}`);
@@ -350,7 +377,7 @@ export class BoschRoomClimateControlAccessory {
   private async handleTargetTemperatureSet(value: CharacteristicValue): Promise<void> {
     this.throwErrorIfUnavailable();
 
-    await this.platform.queue.add(async () => {
+    await this.platform.enqueue(async () => {
       this.log.debug('Setting target temperature...', value);
 
       if (this.getLocalState().deviceState === DeviceState.OFF) {
@@ -374,7 +401,7 @@ export class BoschRoomClimateControlAccessory {
       try {
         await this.platform.bshcApi.setTargetTemperature(deviceId, +value);
       } catch(e) {
-        this.throwHapStatusError(e as BshbError);
+        throw this.platform.toHapStatusError(e, this.log);
       }
     });
   }
@@ -456,26 +483,6 @@ export class BoschRoomClimateControlAccessory {
     );
   }
 
-  private throwHapStatusError(error: BshbError): void {
-    const e = error as BshbError;
-    this.log.error(e.message);
-
-    switch (e.errorType) {
-      case BshbErrorType.TIMEOUT:
-        throw new this.platform.api.hap.HapStatusError(
-          HAPStatus.OPERATION_TIMED_OUT,
-        );
-      case BshbErrorType.PARSING:
-        throw new this.platform.api.hap.HapStatusError(
-          HAPStatus.INVALID_VALUE_IN_REQUEST,
-        );
-      default:
-        throw new this.platform.api.hap.HapStatusError(
-          HAPStatus.SERVICE_COMMUNICATION_FAILURE,
-        );
-    }
-  }
-
   private get log(): Logger {
     const prefix = `[${this.platformAccessory.displayName}]`;
 
@@ -490,6 +497,7 @@ export class BoschRoomClimateControlAccessory {
       info: logger('info'),
       warn: logger('warn'),
       log: logger('log'),
+      success: logger('success'),
       error: logger('error'),
       prefix: `${this.platform.log.prefix} ${prefix}`,
     };
